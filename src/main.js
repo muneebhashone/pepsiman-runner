@@ -14,9 +14,9 @@ function showBootError(error) {
   start.disabled = true;
   document.getElementById("start-label").textContent = "Unable to start";
 }
-import("./game/Game.js")
-  .then(({ Game }) => {
-    game = new Game(canvas);
+Promise.all([import("./game/Game.js"), import("./game/Assets.js").then((m) => m.loadArt())])
+  .then(([{ Game }, art]) => {
+    game = new Game(canvas, art);
     window.__pepsimanGame = game;
   })
   .catch(showBootError);

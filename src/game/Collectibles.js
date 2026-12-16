@@ -1,6 +1,6 @@
 import * as THREE from "three";
-import { makeCan } from "./Art.js";
-import { COLORS, LANES, SPAWN, WORLD, PLAYER, FIZZ } from "./constants.js";
+import { makeCan } from "./Can.js";
+import { LANES, SPAWN, PLAYER, FIZZ } from "./constants.js";
 
 const POOL_SIZE = 64;
 const CAN_SCALE = 1.05;
@@ -13,10 +13,7 @@ const MAX_SUCKING_VISUALS = 2;
 const POP_DURATION = 0.16;
 
 function speedNorm(speed) {
-  return Math.min(
-    1,
-    (speed - PLAYER.runSpeedBase) / (PLAYER.runSpeedMax - PLAYER.runSpeedBase),
-  );
+  return Math.min(1, (speed - PLAYER.runSpeedBase) / (PLAYER.runSpeedMax - PLAYER.runSpeedBase));
 }
 
 function sameLane(playerLane, canLane, dx) {
@@ -51,17 +48,14 @@ export class Collectibles {
   _pickOpenLane(z, preferred = -1) {
     // Prefer cycling across all three lanes rather than center-only chains.
     const cycle =
-      preferred >= 0
-        ? preferred
-        : ((this._laneCursor = (this._laneCursor || 0) + 1) - 1) % 3;
+      preferred >= 0 ? preferred : ((this._laneCursor = (this._laneCursor || 0) + 1) - 1) % 3;
     if (this.obstacles?.openLanesNear) {
       const open = this.obstacles.openLanesNear(z, 6);
       if (!open.length) return -1;
       if (open.includes(cycle)) return cycle;
       // Prefer any open non-center lane if available, else any open
       const nonCenter = open.filter((l) => l !== 1);
-      if (nonCenter.length)
-        return nonCenter[(Math.random() * nonCenter.length) | 0];
+      if (nonCenter.length) return nonCenter[(Math.random() * nonCenter.length) | 0];
       return open[(Math.random() * open.length) | 0];
     }
     return cycle >= 0 ? cycle : (Math.random() * 3) | 0;
@@ -75,6 +69,7 @@ export class Collectibles {
       if (child.isMesh) {
         child.material = child.material.clone();
         child.material.userData.baseTransparent = child.material.transparent;
+        child.material.userData.baseOpacity = child.material.opacity;
       }
     });
     return g;
@@ -83,9 +78,8 @@ export class Collectibles {
   _setCanOpacity(mesh, opacity) {
     mesh.traverse((child) => {
       if (child.isMesh && child.material) {
-        child.material.transparent =
-          child.material.userData.baseTransparent || opacity < 1;
-        child.material.opacity = opacity;
+        child.material.transparent = child.material.userData.baseTransparent || opacity < 1;
+        child.material.opacity = opacity * child.material.userData.baseOpacity;
       }
     });
   }
@@ -117,8 +111,8 @@ export class Collectibles {
       popping: false,
       popT: 0,
       chainId,
-      spin: 2.4 + Math.random() * 1.2,
-      bobPhase: z * 0.18 + Math.random() * Math.PI * 2,
+      height: CAN_FLOAT_Y,
+      bobPhase: z * 0.22,
       readyCollect: false,
       instantCollect: false,
       collected: false,
@@ -143,17 +137,13 @@ export class Collectibles {
   _spawnCluster(z, diff, forceLane = -1) {
     const candidates = [0, 1, 2].filter((lane) => lane !== this._lastClusterLane);
     const preferred = candidates[(Math.random() * candidates.length) | 0];
-    const lane =
-      forceLane >= 0
-        ? forceLane
-        : this._pickOpenLane(z, preferred);
+    const lane = forceLane >= 0 ? forceLane : this._pickOpenLane(z, preferred);
     if (lane < 0) return;
     this._lastClusterLane = lane;
     const count = 4;
     for (let i = 0; i < count; i++) {
       const lz = z + i * 4.4;
-      if (this.obstacles && !this.obstacles.openLanesNear(lz, 6).includes(lane))
-        continue;
+      if (this.obstacles && !this.obstacles.openLanesNear(lz, 6).includes(lane)) continue;
       if (!this._acquire(lane, lz)) break;
     }
   }
@@ -174,7 +164,7 @@ export class Collectibles {
       let y = CAN_FLOAT_Y;
       if (verb === "jump") y = 0.9 + Math.sin(t * Math.PI) * 2.1;
       else if (verb === "slide") y = 0.55 + (1 - t) * 0.25;
-      item.mesh.position.y = y;
+      item.height = item.mesh.position.y = y;
     }
   }
 
@@ -205,8 +195,7 @@ export class Collectibles {
     const inWarmup = playerZ < SPAWN.collectibleWarmupZ;
     const magnet = this.rushActive
       ? 3.8
-      : (inWarmup ? 1.4 : this.magnetRange) +
-        diff * (this.magnetRangeMax - this.magnetRange);
+      : (inWarmup ? 1.4 : this.magnetRange) + diff * (this.magnetRangeMax - this.magnetRange);
     const horizon = playerZ + 100;
 
     while (this.nextZ < horizon) {
@@ -235,11 +224,12 @@ export class Collectibles {
 
       const mesh = it.mesh;
       const laneX = LANES[it.lane];
-      const bob = Math.sin(this.bobT * 3.2 + it.bobPhase) * 0.14;
+      const phase = this.bobT * 3.2 + it.bobPhase;
+      const bob = Math.sin(phase) * 0.094;
       if (!it.sucking) {
-        mesh.position.set(laneX, CAN_FLOAT_Y + bob, it.z);
+        mesh.position.set(laneX, it.height + bob, it.z);
+        mesh.rotation.set(-0.09, 0.24 * Math.cos(phase * 0.75), 0.14 * Math.sin(phase * 0.9));
       }
-      mesh.rotation.y += dt * it.spin;
 
       const dx = Math.abs(playerX - laneX);
       const dz = Math.abs(playerZ - mesh.position.z);
@@ -250,11 +240,7 @@ export class Collectibles {
           : this.rushActive
             ? dx < LANE_PICKUP_DX * 2.8
             : sameLane(playerLane, it.lane, dx);
-      const pullStrength = this.rushActive
-        ? 0.62
-        : inWarmup
-          ? 0.32
-          : 0.2 + diff * 0.12;
+      const pullStrength = this.rushActive ? 0.62 : inWarmup ? 0.32 : 0.2 + diff * 0.12;
 
       if (inLane && dist < magnet && dist > 0.01) {
         if (dist <= SUCK_HIDE_DIST) {
@@ -295,7 +281,7 @@ export class Collectibles {
         it.sucking = false;
         it.suckT = 0;
         mesh.scale.set(CAN_SCALE, CAN_SCALE, CAN_SCALE);
-        mesh.position.set(laneX, CAN_FLOAT_Y + bob, it.z);
+        mesh.position.set(laneX, it.height + bob, it.z);
         this._setCanOpacity(mesh, 1);
       }
 
@@ -336,18 +322,10 @@ export class Collectibles {
       const dist2d = Math.hypot(dx, dz);
       const suckedIn = it.sucking && inLane && dist2d < SUCK_COLLECT_DIST;
       const poppedNear =
-        it.popping &&
-        it.readyCollect &&
-        inLane &&
-        dist2d < SUCK_COLLECT_DIST + 0.35;
+        it.popping && it.readyCollect && inLane && dist2d < SUCK_COLLECT_DIST + 0.35;
       const instant = it.popping && it.instantCollect && inLane;
 
-      if (
-        (inLane && trackReach && heightReach) ||
-        suckedIn ||
-        poppedNear ||
-        instant
-      ) {
+      if ((inLane && trackReach && heightReach) || suckedIn || poppedNear || instant) {
         if (!it.popping) this._beginPop(it, true);
         it.collected = true;
         got.push(it);
@@ -370,7 +348,7 @@ export class Collectibles {
     return bonus;
   }
 
-  reset() {
+  reset(seed = true) {
     for (const it of [...this.items]) this._release(it);
     this.items = [];
     this.nextZ = 14;
@@ -378,6 +356,6 @@ export class Collectibles {
     this._laneCursor = 0;
     this._lastClusterLane = 1;
     this.rushActive = false;
-    this._seedStarterCans();
+    if (seed) this._seedStarterCans();
   }
 }

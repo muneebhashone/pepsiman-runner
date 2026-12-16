@@ -68,13 +68,11 @@ export const INPUT = {
 
 export const WORLD = {
   segmentLength: 40,
-  segmentsAhead: 10,
-  segmentsBehind: 2,
-  buildingRows: 1,
-  fogNear: 42,
-  fogFar: 175,
+  // Two 48 m art blocks make a signalised intersection. Gameplay spawn
+  // distance above is independent of this visual pattern.
+  blockLength: 48,
+  crosswalk: 39,
   roadWidth: 8.5,
-  poolSize: 14,
 };
 
 export const SPAWN = {
@@ -124,7 +122,7 @@ export const SPAWN = {
   tutorialHintReadyStartSec: 2.9,
   /** Min spawn lead so first tutorial threats enter teaching range with full dwell */
   tutorialHintMinSpawnTtcSec: 3.2,
-  /** Obstacle fill horizon in segment lengths (~120m) — decoupled from WORLD.segmentsAhead */
+  /** Obstacle fill horizon in segment lengths (~120m) */
   patternLookahead: 3,
   starterCanSpacing: 8,
   starterCanCount: 4,
@@ -178,56 +176,9 @@ export const MISSIONS = {
   perRun: 3,
 };
 
-export const ZONE = {
-  /** Speed-band palette / FOV tick every ~20s */
-  intervalSec: 20,
-  fovTick: 0.75,
-};
-
 export const DEATH = {
   hitStopDuration: 0.1,
   fovPunch: 4,
   shakeStrength: 0.45,
   shakeDuration: 0.28,
-};
-
-export const CAMERA = {
-  offset: { x: 0, y: 5.8, z: -11.5 },
-  lookAhead: 16,
-  lookAheadSpeedBoost: 2.5,
-  lookHeight: 0.85,
-  /** Minimal pull-back while airborne — horizon stays stable */
-  jumpPullback: 0.6,
-  jumpLookBoost: 1.2,
-  /** Dolly-on-rails: tiny X follow fraction of player offset from center */
-  lateralFollow: 0.06,
-  /** Brief lateral settle toward new lane on commit (world units) */
-  laneSettleAmp: 0.12,
-  /** Damp settle back to center — lambda for THREE.MathUtils.damp, <0.25s feel */
-  laneSettleDecay: 16,
-  /** Exponential lag — lower = snappier */
-  lag: 0.08,
-  lagY: 0.12,
-  /** Hard clamp: camera X within playerX ± this (tight — road center anchor) */
-  maxLateralOff: 0.35,
-  /** Vertical bounds relative to player */
-  minYOffset: 6.8,
-  maxYOffset: 9.8,
-  /** No lean-driven camera hunt */
-  lateralLeadScale: 0,
-  fovBase: 58,
-  fovSpeedBoost: 2.5,
-  fovPunch: 0,
-  fovPunchDecay: 20,
-  landShake: 0.03,
-  landShakeDuration: 0.12,
-};
-
-export const RENDER = {
-  maxPixelRatio: 1.5,
-  maxPixelRatioLow: 1,
-  shadowMapSize: 1024,
-  /** Image-based lighting strength — realistic reflections on metal/gloss */
-  envIntensity: 1.15,
-  /** Perf budget: hemi + ambient + 1 directional, 1024 shadows, frustum-culled props */
 };

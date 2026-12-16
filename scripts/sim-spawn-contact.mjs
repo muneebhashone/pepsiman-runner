@@ -1,6 +1,7 @@
 /** Exercise the real spawner, movement, and collision code without WebGL. */
 import assert from 'node:assert/strict';
 import * as THREE from 'three';
+import { loadRunner } from './runner-fixture.mjs';
 import { ChallengeDirector, patternGap } from '../src/game/Difficulty.js';
 import { Obstacles } from '../src/game/Obstacles.js';
 import { Player } from '../src/game/Player.js';
@@ -40,7 +41,7 @@ console.log('PASS 12,000 generated rows: safe routes, lane pressure, and reactio
 
 const scene = new THREE.Scene();
 const obstacles = new Obstacles(scene);
-const player = new Player(scene);
+const player = new Player(scene, await loadRunner());
 const box = (z, feet = 0) => ({ x: 0, y: 1.125 + feet, z, w: .62, h: 2.25, d: .64 });
 let hazard = obstacles._acquire('barrier', 1, 10);
 assert.equal(obstacles.collide(box(10, .02), true, false), hazard, 'Pressing jump at contact does not bypass a barrier');

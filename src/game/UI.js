@@ -16,9 +16,7 @@ export function loadPersisted() {
       };
     const p = JSON.parse(raw);
     return {
-      highScore: Number.isFinite(Number(p.highScore))
-        ? Math.max(0, Number(p.highScore))
-        : 0,
+      highScore: Number.isFinite(Number(p.highScore)) ? Math.max(0, Number(p.highScore)) : 0,
       timedHighScore: Number.isFinite(Number(p.timedHighScore))
         ? Math.max(0, Number(p.timedHighScore))
         : 0,
@@ -52,6 +50,7 @@ export function savePersisted(data) {
 
 export class UI {
   constructor() {
+    this._events = new AbortController();
     this.hud = document.getElementById("hud");
     this.scoreEl = document.getElementById("hud-score");
     this.coinsEl = document.getElementById("hud-coins");
@@ -95,19 +94,19 @@ export class UI {
     this._cueIdleWaiters = [];
     this._onCueComplete = null;
 
-    this.btnStart?.addEventListener("click", (e) => {
+    this.listen(this.btnStart, "click", (e) => {
       e.stopPropagation();
       this._onStart?.();
     });
-    this.btnRetry?.addEventListener("click", (e) => {
+    this.listen(this.btnRetry, "click", (e) => {
       e.stopPropagation();
       this._onRetry?.();
     });
-    this.btnResume?.addEventListener("click", (e) => {
+    this.listen(this.btnResume, "click", (e) => {
       e.stopPropagation();
       this._onResume?.();
     });
-    this.btnPause?.addEventListener("click", (e) => {
+    this.listen(this.btnPause, "click", (e) => {
       e.stopPropagation();
       this._onPause?.();
     });
@@ -119,33 +118,27 @@ export class UI {
     this._lastHealth = -1;
     this._lastFocus = null;
     document.querySelectorAll("[data-mode]").forEach((button) =>
-      button.addEventListener("click", () => {
+      this.listen(button, "click", () => {
         this.mode = button.dataset.mode;
         document
           .querySelectorAll("[data-mode]")
           .forEach((b) => b.setAttribute("aria-pressed", String(b === button)));
         document.getElementById("mode-description").textContent =
           this.mode === "timed"
-            ? "90 seconds. Three lives. Make every can count."
-            : "Three lives. Open road. One personal best.";
+            ? "Score as much as you can in 90 seconds."
+            : "Three lives. Run as far as you can.";
         this.refreshBest();
         this._onMode?.(this.mode);
       }),
     );
-    document
-      .getElementById("btn-menu")
-      .addEventListener("click", () => this._onMenu?.());
-    document
-      .getElementById("btn-quit")
-      .addEventListener("click", () => this._onMenu?.());
-    document.getElementById("btn-help").addEventListener("click", () => {
+    this.listen(document.getElementById("btn-menu"), "click", () => this._onMenu?.());
+    this.listen(document.getElementById("btn-quit"), "click", () => this._onMenu?.());
+    this.listen(document.getElementById("btn-help"), "click", () => {
       this.help.showModal();
     });
     for (const id of ["btn-close-help", "btn-help-done"])
-      document
-        .getElementById(id)
-        .addEventListener("click", () => this.help.close());
-    this.help.addEventListener("click", (e) => {
+      this.listen(document.getElementById(id), "click", () => this.help.close());
+    this.listen(this.help, "click", (e) => {
       if (
         e.target === this.help &&
         (e.clientX < this.help.getBoundingClientRect().left ||
@@ -155,19 +148,16 @@ export class UI {
       )
         this.help.close();
     });
-    document
-      .getElementById("btn-fullscreen")
-      .addEventListener("click", async () => {
-        try {
-          if (document.fullscreenElement) await document.exitFullscreen();
-          else await this.app.requestFullscreen();
-        } catch {
-          this.announce("Fullscreen is unavailable in this browser.");
-        }
-      });
-    if (!this.app.requestFullscreen)
-      document.getElementById("btn-fullscreen").hidden = true;
-    document.addEventListener("fullscreenchange", () =>
+    this.listen(document.getElementById("btn-fullscreen"), "click", async () => {
+      try {
+        if (document.fullscreenElement) await document.exitFullscreen();
+        else await this.app.requestFullscreen();
+      } catch {
+        this.announce("Fullscreen is unavailable in this browser.");
+      }
+    });
+    if (!this.app.requestFullscreen) document.getElementById("btn-fullscreen").hidden = true;
+    this.listen(document, "fullscreenchange", () =>
       document
         .getElementById("btn-fullscreen")
         .setAttribute(
@@ -175,21 +165,18 @@ export class UI {
           document.fullscreenElement ? "Exit fullscreen" : "Enter fullscreen",
         ),
     );
-    document.addEventListener("keydown", (e) => {
+    this.listen(document, "keydown", (e) => {
       if (e.code !== "Tab") return;
       const overlay = [this.pauseOverlay, this.gameOverOverlay].find(
         (el) => !el.classList.contains("hidden"),
       );
       if (!overlay) return;
-      const buttons = [...overlay.querySelectorAll("button, input")].filter(
+      const buttons = [...overlay.querySelectorAll("button, input, select")].filter(
         (el) => !el.disabled,
       );
       const first = buttons[0],
         last = buttons[buttons.length - 1];
-      if (
-        e.shiftKey &&
-        (document.activeElement === first || document.activeElement === overlay)
-      ) {
+      if (e.shiftKey && (document.activeElement === first || document.activeElement === overlay)) {
         e.preventDefault();
         last?.focus();
       } else if (!e.shiftKey && document.activeElement === last) {
@@ -200,9 +187,25 @@ export class UI {
     this.refreshBest();
   }
 
+  listen(target, type, callback) {
+    target?.addEventListener(type, callback, { signal: this._events.signal });
+  }
+
+  dispose() {
+    this._events.abort();
+    this._cueGen++;
+    this._cueIdleWaiters.length = 0;
+    this._clearCueTimers();
+    clearTimeout(this._tutorialHintChainTimer);
+    clearTimeout(this._announcementTimer);
+    clearTimeout(this._flashTimer);
+    clearTimeout(this._pickupTimer);
+    clearTimeout(this._canPopTimer);
+    this.floatLayer.replaceChildren();
+  }
   ready() {
     this.btnStart.disabled = false;
-    document.getElementById("start-label").textContent = "Let's run";
+    document.getElementById("start-label").textContent = "Start run";
   }
   setState(state) {
     this.app.dataset.state = state;
@@ -229,10 +232,7 @@ export class UI {
     el.textContent = text;
     el.classList.add("visible");
     clearTimeout(this._announcementTimer);
-    this._announcementTimer = setTimeout(
-      () => el.classList.remove("visible"),
-      duration,
-    );
+    this._announcementTimer = setTimeout(() => el.classList.remove("visible"), duration);
   }
 
   onStart(fn) {
@@ -277,6 +277,10 @@ export class UI {
   }
 
   showPause() {
+    const distance = document.getElementById("hud-distance").textContent;
+    const zone = document.getElementById("hud-zone").textContent;
+    document.getElementById("pause-stats").textContent =
+      zone + "  ·  " + distance + "  ·  " + this.scoreEl.textContent + " pts";
     this.pauseOverlay?.classList.remove("hidden");
     this.hud?.classList.add("dimmed");
     this.setState("paused");
@@ -293,24 +297,19 @@ export class UI {
     this.countdown(null);
     const pts = Math.floor(score);
     this.finalScore.textContent = pts.toLocaleString();
-    document.getElementById("result-title").textContent = meta.finished
-      ? "TIME'S UP!"
-      : "ONE MORE?";
+    document.getElementById("result-title").textContent = meta.finished ? "TIME'S UP!" : "RUN OVER";
     document.getElementById("result-kicker").textContent = meta.isNewBest
-      ? "A NEW PERSONAL BEST"
-      : meta.finished
-        ? "90 SECONDS. ALL YOURS."
-        : "THE ROAD IS CALLING";
+      ? "NEW PERSONAL BEST"
+      : this.mode === "timed"
+        ? "90-SECOND RUSH"
+        : "ENDLESS RUN";
     document.getElementById("result-distance").textContent =
       `${Math.floor(meta.distance || 0).toLocaleString()} m`;
     document.getElementById("result-cans").textContent = String(coins);
     document.getElementById("result-combo").textContent = `×${bestCombo}`;
-    this.finalCompare.textContent = meta.isNewBest
-      ? "Personal best. Nicely done."
-      : `${Math.max(0, (meta.highScore || 0) - pts).toLocaleString()} points from your personal best`;
+    this.finalCompare.textContent = `Personal best   ${(meta.highScore ?? pts).toLocaleString()} pts`;
     document.getElementById("result-tip").textContent =
-      meta.tip ||
-      "Collect a line of cans to build your combo and charge Pepsi Rush.";
+      meta.tip || "Collect a line of cans to build your combo and charge Pepsi Rush.";
     this.gameOverOverlay.classList.remove("hidden");
     this.hud.classList.add("dimmed");
     this.setState("gameover");
@@ -319,16 +318,12 @@ export class UI {
   }
 
   updateFizz(level, rushActive) {
-    if (this.fizzFill)
-      this.fizzFill.style.width = `${Math.round(level * 100)}%`;
+    if (this.fizzFill) this.fizzFill.style.width = `${Math.round(level * 100)}%`;
     if (this.fizzRush) this.fizzRush.classList.toggle("hidden", !rushActive);
     const track = this.fizzFill?.parentElement;
     if (track) {
       track.classList.toggle("rush-hot", rushActive);
-      track.classList.toggle(
-        "rush-ready",
-        !rushActive && level >= FIZZ.readyPulseAt,
-      );
+      track.classList.toggle("rush-ready", !rushActive && level >= FIZZ.readyPulseAt);
     }
     if (this.rushWash) {
       this.rushWash.classList.toggle("active", rushActive);
@@ -544,13 +539,7 @@ export class UI {
     const isReady = action === "ready";
     const isAgain = action === "again";
     const isSlide = action === "slide";
-    const label = isReady
-      ? "GET READY"
-      : isAgain
-        ? "AGAIN"
-        : isSlide
-          ? "SLIDE"
-          : "JUMP";
+    const label = isReady ? "GET READY" : isAgain ? "AGAIN" : isSlide ? "SLIDE" : "JUMP";
     const arrow = isReady || isAgain ? "" : isSlide ? "↓" : "↑";
     this.tutorialHint.textContent = arrow ? `${arrow} ${label}` : label;
     this.tutorialHint.classList.remove(
@@ -564,23 +553,14 @@ export class UI {
       "pop",
       "fade-out",
     );
-    const tone =
-      isReady || isAgain
-        ? isAgain
-          ? "again"
-          : "ready"
-        : isSlide
-          ? "slide"
-          : "jump";
+    const tone = isReady || isAgain ? (isAgain ? "again" : "ready") : isSlide ? "slide" : "jump";
     this.tutorialHint.classList.add("hold", tone, "pop");
     this.tutorialHint.setAttribute("aria-hidden", "false");
     void this.tutorialHint.offsetWidth;
 
     const popMs = SPAWN.tutorialHintVerbPopSec * 1000;
     const holdMs = this._holdMs(action);
-    const fadeMs = this._fadeAfter(action)
-      ? SPAWN.tutorialHintVerbFadeSec * 1000
-      : 0;
+    const fadeMs = this._fadeAfter(action) ? SPAWN.tutorialHintVerbFadeSec * 1000 : 0;
 
     this._clearCueTimers();
 
@@ -604,7 +584,7 @@ export class UI {
       startHoldClock();
     };
 
-    this.tutorialHint.addEventListener("animationend", onPopSettled);
+    this.listen(this.tutorialHint, "animationend", onPopSettled);
     // Wall-clock fallback if animationend does not fire (e.g. reduced motion).
     this._cueTimers.pop = setTimeout(onPopSettled, popMs + 32);
   }
@@ -735,16 +715,11 @@ export class UI {
     document.getElementById("hud-distance").textContent =
       `${Math.floor(stats.distance || 0).toLocaleString()} m`;
     document.getElementById("hud-time").textContent =
-      stats.mode === "timed"
-        ? `${Math.ceil(stats.timeLeft ?? 90)}s LEFT`
-        : "ENDLESS RUN";
-    document.getElementById("hud-zone").textContent = [
-      "PACIFIC COAST",
-      "DOWNTOWN",
-      "SUNSET STRIP",
-    ][stats.zone || 0];
-    document.getElementById("route-progress").style.width =
-      `${((stats.distance || 0) % 600) / 6}%`;
+      stats.mode === "timed" ? `${Math.ceil(stats.timeLeft ?? 90)}s LEFT` : "ENDLESS RUN";
+    document.getElementById("hud-zone").textContent = ["PACIFIC COAST", "DOWNTOWN", "SUNSET STRIP"][
+      stats.zone || 0
+    ];
+    document.getElementById("route-progress").style.width = `${((stats.distance || 0) % 600) / 6}%`;
     document.getElementById("fizz-caption").textContent = stats.rushActive
       ? `${(stats.rushNorm * FIZZ.rushDuration).toFixed(1)}s OF FULL FIZZ`
       : stats.fizzCooldown > 0
@@ -763,8 +738,7 @@ export class UI {
       this._lastHealth = stats.health;
     }
 
-    if (this.scoreEl)
-      this.scoreEl.textContent = Math.floor(stats.score).toLocaleString();
+    if (this.scoreEl) this.scoreEl.textContent = Math.floor(stats.score).toLocaleString();
     if (this.coinsEl) this.coinsEl.textContent = String(stats.coins);
     if (this.comboEl) this.comboEl.textContent = `×${stats.combo}`;
     if (this.comboWrap) {
@@ -772,8 +746,7 @@ export class UI {
       if (stats.combo > this._prevCombo) this.popCombo();
       this._prevCombo = stats.combo;
     }
-    if (this.speedEl)
-      this.speedEl.textContent = String(Math.round(stats.speed * 3.6));
+    if (this.speedEl) this.speedEl.textContent = String(Math.round(stats.speed * 3.6));
     if (this.speedBar) {
       const pct = Math.max(8, Math.min(100, stats.speedNorm * 100));
       this.speedBar.style.width = `${pct}%`;
