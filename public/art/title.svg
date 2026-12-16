@@ -1,0 +1,68 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 814 251" fill-rule="evenodd">
+  <title>Pepsiman Runner</title>
+  <defs>
+    <linearGradient id="alloy" x2="0" y2="1">
+      <stop stop-color="#fff"/>
+      <stop offset=".45" stop-color="#f8fcff"/>
+      <stop offset=".54" stop-color="#d0e3f9"/>
+      <stop offset=".57" stop-color="#a2c1e8"/>
+      <stop offset=".99" stop-color="#fbfdff"/>
+    </linearGradient>
+    <linearGradient id="depth" x2="0" y2="1">
+      <stop stop-color="#c1ddff"/>
+      <stop offset=".38" stop-color="#2f5684"/>
+      <stop offset=".75" stop-color="#a1bce0"/>
+      <stop offset="1" stop-color="#436999"/>
+    </linearGradient>
+    <linearGradient id="side">
+      <stop stop-color="#0087ff"/>
+      <stop offset=".54" stop-color="#6edbff"/>
+      <stop offset="1" stop-color="#1477ff"/>
+    </linearGradient>
+    <linearGradient id="speed" x2="0" y2="1">
+      <stop stop-color="#ff4b50"/>
+      <stop offset=".52" stop-color="#f51636"/>
+      <stop offset="1" stop-color="#c40425"/>
+    </linearGradient>
+    <path id="p" d="M0 120V0H62Q91 0 91 29V52Q91 81 62 81H34V120ZM34 26V55H49Q58 55 58 46V35Q58 26 49 26Z"/>
+    <path id="e" d="M0 0H82V27H34V46H76V72H34V93H82V120H0Z"/>
+    <path id="s" d="M89 35H56V31Q56 24 47 24H42Q33 24 33 32V34Q33 40 42 43L66 50Q91 57 91 77V93Q91 120 62 120H28Q0 120 0 95V85H33V89Q33 96 42 96H50Q58 96 58 88V85Q58 80 50 77L24 69Q1 62 1 41V26Q1 0 29 0H61Q89 0 89 24Z"/>
+    <path id="m" d="M0 120V0H41L58 52L75 0H116V120H85V56L68 104H48L31 56V120Z"/>
+    <path id="a" d="M0 120L29 0H77L106 120H71L68 101H37L34 120ZM42 75H63L53 26Z"/>
+    <path id="n" d="M0 120V0H35L65 59V0H97V120H63L32 59V120Z"/>
+    <path id="r" d="M0 120V0H65Q95 0 95 27V48Q95 66 79 74L102 120H63L45 80H34V120ZM34 26V55H52Q61 55 61 46V35Q61 26 52 26Z"/>
+    <path id="u" d="M0 0H34V84Q34 93 44 93H52Q62 93 62 84V0H96V90Q96 120 65 120H31Q0 120 0 90Z"/>
+    <g id="name" stroke-linejoin="round">
+      <use href="#p"/>
+      <use href="#e" x="98"/>
+      <use href="#p" x="188"/>
+      <use href="#s" x="286"/>
+      <path d="M386 0H420V120H386Z"/>
+      <use href="#m" x="430"/>
+      <use href="#a" x="552"/>
+      <use href="#n" x="664"/>
+    </g>
+    <g id="runner" transform="translate(158 149) scale(.63 .48)">
+      <use href="#r"/>
+      <use href="#u" x="125"/>
+      <use href="#n" x="251"/>
+      <use href="#n" x="379"/>
+      <use href="#e" x="506"/>
+      <use href="#r" x="619"/>
+    </g>
+    <path id="stripe" d="M20 145H145L137 161H28ZM43 170H132L124 186H51ZM66 195H120L112 211H75Z"/>
+  </defs>
+  <g transform="translate(44 12) skewX(-11)">
+    <use href="#name" y="10" fill="#061e58" stroke="url(#side)" stroke-width="17"/>
+    <use href="#name" y="7" fill="#001438" stroke="#04173e" stroke-width="15"/>
+    <use href="#name" y="5" fill="url(#depth)" stroke="#9bc0ee" stroke-width="2"/>
+    <use href="#name" y="2" fill="#41618a" stroke="#41618a" stroke-width="1.5"/>
+    <use href="#name" fill="url(#alloy)" stroke="#fff" stroke-width="1.5"/>
+    <g fill="url(#speed)" stroke="#ff7882" stroke-width="1">
+      <use href="#stripe"/>
+      <use href="#stripe" transform="translate(768 0) scale(-1 1)"/>
+    </g>
+    <use href="#runner" y="5" fill="#00183e" stroke="#00183e" stroke-width="6"/>
+    <use href="#runner" fill="#fff"/>
+  </g>
+</svg>

@@ -1,35 +1,32 @@
 import * as THREE from "three";
-import {
-  PLAYER,
-  SCORE,
-  RENDER,
-  DEATH,
-  NEAR_MISS,
-  FIZZ,
-  ZONE,
-} from "./constants.js";
+import { PLAYER, SCORE, DEATH, NEAR_MISS, FIZZ } from "./constants.js";
+import { disposeArt } from "./Art.js";
+import { obstacleTemplates } from "./ObstacleArt.js";
+import { Graphics } from "./Graphics.js";
 import { Input } from "./Input.js";
+import { Lens } from "./Lens.js";
 import { CameraRig } from "./CameraRig.js";
 import { Player } from "./Player.js";
 import { World } from "./World.js";
 import { Obstacles } from "./Obstacles.js";
 import { Collectibles } from "./Collectibles.js";
+import { spray } from "./Spray.js";
 import { FX } from "./FX.js";
 import { AudioSys } from "./Audio.js";
 import { UI, loadPersisted, savePersisted } from "./UI.js";
 import { FizzMeter } from "./Fizz.js";
 import { Missions } from "./Missions.js";
 
-function detectPixelRatioCap() {
-  const dpr = window.devicePixelRatio || 1;
-  const lowGpu =
-    navigator.hardwareConcurrency && navigator.hardwareConcurrency <= 4;
-  const cap = lowGpu ? RENDER.maxPixelRatioLow : RENDER.maxPixelRatio;
-  return Math.min(dpr, cap);
+function preferences() {
+  try {
+    return JSON.parse(localStorage.getItem("pepsiman-settings")) || {};
+  } catch {
+    return {};
+  }
 }
 
 export class Game {
-  constructor(canvas) {
+  constructor(canvas, art) {
     this.canvas = canvas;
     this.state = "menu";
     this.mode = "endless";
@@ -49,23 +46,27 @@ export class Game {
     this.hitStopT = 0;
     this._graceSlideFired = false;
     this._graceJumpFired = false;
-    this._zoneT = 0;
     this._zoneLevel = 0;
     this._rushVisuals = false;
-    this._rushEnding = false;
     this._runTime = 0;
     this._persisted = loadPersisted();
     this.clock = new THREE.Clock(false);
     this._raf = 0;
+    this._nextMenuFrame = 0;
 
+    const settings = preferences();
+    this.graphics = new Graphics(settings.graphics, {
+      coarse: window.matchMedia("(pointer:coarse)").matches,
+      cores: navigator.hardwareConcurrency,
+    });
     this.renderer = new THREE.WebGLRenderer({
       canvas,
-      antialias: true,
+      antialias: false,
       powerPreference: "high-performance",
       alpha: false,
     });
-    this.renderer.setPixelRatio(detectPixelRatioCap());
-    this.renderer.setSize(window.innerWidth, window.innerHeight, false);
+    this._sizeBuffer(window.innerWidth, window.innerHeight);
+    this.renderer.info.autoReset = false;
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.02;
@@ -75,12 +76,12 @@ export class Game {
     this.scene = new THREE.Scene();
     this.camera = new THREE.PerspectiveCamera(
       58,
-      window.innerWidth / window.innerHeight,
+      Math.max(1, window.innerWidth) / Math.max(1, window.innerHeight),
       0.1,
       700,
     );
     this._contextLost = false;
-    this._setupEnvironment();
+    this.camera.layers.enable(1);
 
     this.input = new Input(window);
     this.input.setActionCallback((action) => {
@@ -89,8 +90,11 @@ export class Game {
     });
     this.input.attach();
     this.rig = new CameraRig(this.camera);
-    this.player = new Player(this.scene);
-    this.world = new World(this.scene);
+    this.world = new World(this.scene, art, this.renderer, this.graphics.compact);
+    this.lens = new Lens(this.renderer, this.graphics.compact);
+    this.player = new Player(this.scene, art.runner, this.world.daylight);
+    this.player.rig.material.envMap = this.scene.environment;
+    this.player.rig.material.envMapIntensity = 1.25;
     this.obstacles = new Obstacles(this.scene);
     this.obstacles.setTutorialHintCallback((action, kind) => {
       if (action) this.ui.enqueueTutorialCue(action, kind);
@@ -99,11 +103,11 @@ export class Game {
       isBusy: () => this.ui.isCueBusy(),
       whenIdle: (cb) => this.ui.whenCueIdle(cb),
     });
-    this.obstacles.setTutorialGraceCallback((action) =>
-      this._tutorialGrace(action),
-    );
+    this.obstacles.setTutorialGraceCallback((action) => this._tutorialGrace(action));
     this.collectibles = new Collectibles(this.scene);
     this.collectibles.setObstacles(this.obstacles);
+    this.spray = spray();
+    this.scene.add(this.spray.mesh);
     this.fx = new FX(this.scene);
     this.audio = new AudioSys();
     this.fizz = new FizzMeter();
@@ -122,7 +126,7 @@ export class Game {
       this.mode = mode;
     });
     this.input.enabled = false;
-    this._bindSettings();
+    this._bindSettings(settings);
     this.ui.ready();
     this.ui.showStart();
     this.ui.update(this._stats());
@@ -147,96 +151,23 @@ export class Game {
 
   _bindContextHandlers() {
     const canvas = this.canvas;
-    canvas.addEventListener("webglcontextlost", (e) => {
+    this.ui.listen(canvas, "webglcontextlost", (e) => {
       e.preventDefault();
       this._contextLost = true;
       this.pause();
-      this.ui.announce(
-        "Graphics paused. Waiting for the browser to restore the scene.",
-        12000,
-      );
-      console.warn(
-        "[Pepsiman] WebGL context lost — stage may appear black until restored.",
-      );
+      this.ui.announce("Graphics paused. Waiting for the browser to restore the scene.", 12000);
+      console.warn("[Pepsiman] WebGL context lost — stage may appear black until restored.");
     });
-    canvas.addEventListener("webglcontextrestored", () => {
-      console.warn(
-        "[Pepsiman] WebGL context restored — reloading to rebuild GPU resources.",
-      );
+    this.ui.listen(canvas, "webglcontextrestored", () => {
+      console.warn("[Pepsiman] WebGL context restored — reloading to rebuild GPU resources.");
       this._contextLost = false;
       window.location.reload();
     });
   }
 
-  /**
-   * Procedural image-based lighting: renders a tiny dusk "studio" scene
-   * (gradient sky + warm key card + cool fill + neon bounce cards) into a
-   * PMREM env map so metals/gloss get realistic reflections. No assets.
-   */
-  _setupEnvironment() {
-    const envScene = new THREE.Scene();
-
-    // Gradient sky dome via vertex colors (dusk blue → deep night)
-    const skyGeo = new THREE.SphereGeometry(50, 24, 16);
-    const pos = skyGeo.attributes.position;
-    const colors = new Float32Array(pos.count * 3);
-    const horizon = new THREE.Color(0xc5e3f2);
-    const zenith = new THREE.Color(0x527aaa);
-    const ground = new THREE.Color(0x18273a);
-    const tmp = new THREE.Color();
-    for (let i = 0; i < pos.count; i++) {
-      const y = pos.getY(i) / 50;
-      if (y >= 0) {
-        tmp.copy(horizon).lerp(zenith, Math.pow(y, 0.65));
-      } else {
-        tmp.copy(horizon).lerp(ground, Math.pow(-y, 0.5));
-      }
-      colors[i * 3] = tmp.r;
-      colors[i * 3 + 1] = tmp.g;
-      colors[i * 3 + 2] = tmp.b;
-    }
-    skyGeo.setAttribute("color", new THREE.BufferAttribute(colors, 3));
-    const skyMat = new THREE.MeshBasicMaterial({
-      side: THREE.BackSide,
-      vertexColors: true,
-    });
-    envScene.add(new THREE.Mesh(skyGeo, skyMat));
-
-    // Emissive light cards — HDR colors feed the PMREM
-    const card = (hex, intensity, w, h, x, y, z) => {
-      const mat = new THREE.MeshBasicMaterial({
-        color: new THREE.Color(hex).multiplyScalar(intensity),
-        side: THREE.DoubleSide,
-      });
-      const m = new THREE.Mesh(new THREE.PlaneGeometry(w, h), mat);
-      m.position.set(x, y, z);
-      m.lookAt(0, 0, 0);
-      envScene.add(m);
-    };
-    // Warm key (matches sun direction), cool sky fill, neon street bounce
-    card(0xfff8e9, 6, 22, 30, -14, 26, -18);
-    card(0xffffff, 3, 12, 35, 15, 8, -15);
-    card(0x0055bf, 3.2, 26, 5, -22, 2.5, 0);
-    card(0xe32934, 2.6, 26, 5, 22, 2.5, 0);
-
-    const pmrem = new THREE.PMREMGenerator(this.renderer);
-    const envRT = pmrem.fromScene(envScene, 0.035);
-    this.scene.environment = envRT.texture;
-    this.scene.environmentIntensity = RENDER.envIntensity ?? 0.55;
-    this._environmentTarget = envRT;
-    pmrem.dispose();
-    envScene.traverse((child) => {
-      if (child.isMesh) {
-        child.geometry.dispose();
-        child.material.dispose();
-      }
-    });
-  }
-
   _stats() {
     const speedNorm =
-      (this.player.speed - PLAYER.runSpeedBase) /
-      (PLAYER.runSpeedMax - PLAYER.runSpeedBase);
+      (this.player.speed - PLAYER.runSpeedBase) / (PLAYER.runSpeedMax - PLAYER.runSpeedBase);
     return {
       distance: this.distance,
       mode: this.mode,
@@ -264,7 +195,7 @@ export class Game {
       return;
     }
     if (
-      ["BUTTON", "INPUT", "A"].includes(e.target.tagName) &&
+      ["BUTTON", "INPUT", "SELECT", "A"].includes(e.target.tagName) &&
       !["Escape", "KeyP"].includes(e.code)
     )
       return;
@@ -278,30 +209,41 @@ export class Game {
       this.start();
       e.preventDefault();
     }
-    if (
-      this.state === "gameover" &&
-      (e.code === "Space" || e.code === "Enter")
-    ) {
+    if (this.state === "gameover" && (e.code === "Space" || e.code === "Enter")) {
       this.start();
       e.preventDefault();
     }
   }
 
+  _sizeBuffer(w, h) {
+    const ratio = this.graphics.pixelRatio(w, h, window.devicePixelRatio || 1);
+    this.renderer.setDrawingBufferSize(Math.max(1, w), Math.max(1, h), ratio);
+  }
+
+  _setGraphics(mode) {
+    const wasCompact = this.graphics.compact;
+    this.graphics.select(mode);
+    if (this.graphics.compact !== wasCompact) {
+      this.lens.dispose();
+      this.lens = new Lens(this.renderer, this.graphics.compact);
+      this.world.setCompact(this.graphics.compact);
+    }
+    this._resize();
+    this._saveSettings();
+  }
+
   _resize() {
-    const w = window.innerWidth;
-    const h = window.innerHeight;
+    const w = Math.max(1, window.innerWidth);
+    const h = Math.max(1, window.innerHeight);
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
-    this.renderer.setPixelRatio(detectPixelRatioCap());
-    this.renderer.setSize(w, h, false);
+    this._sizeBuffer(w, h);
+    this._nextMenuFrame = 0;
+    if (this.state === "paused" || this.state === "gameover") this.render();
   }
 
   _dismissTutorialCueOnInput(action) {
-    if (
-      !this.ui.isTutorialHintVisible() ||
-      !this.ui.matchesTutorialAction(action)
-    )
-      return;
+    if (!this.ui.isTutorialHintVisible() || !this.ui.matchesTutorialAction(action)) return;
     if (!this.obstacles.canDismissTutorialOnInput(action)) return;
     this.obstacles.markTutorialDismissed(action);
     this.ui.clearTutorialHint();
@@ -328,16 +270,13 @@ export class Game {
     this.hitStopT = 0;
     this._graceSlideFired = false;
     this._graceJumpFired = false;
-    this._zoneT = 0;
     this._zoneLevel = 0;
     this._rushVisuals = false;
-    this._rushEnding = false;
     this._runTime = 0;
     this.player.reset();
     this.player.setGhost(false);
     this.world.reset();
     this.world.setZoneLevel(0);
-    this.world.setRushActive(false);
     this.obstacles.reset();
     this.collectibles.reset();
     this.collectibles.setRushActive(false);
@@ -353,38 +292,31 @@ export class Game {
     this.ui.update(this._stats());
     this.ui.setState("countdown");
     this.player.group.rotation.y = 0;
-    this.player.update(0, false);
-    if (document.activeElement instanceof HTMLElement)
-      document.activeElement.blur();
-    if (this.clock.running === false) this.clock.start();
+    this.player.update(0);
+    if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+    this.clock.start();
   }
 
-  _bindSettings() {
-    let settings = {};
-    try {
-      settings =
-        JSON.parse(localStorage.getItem("pepsiman-settings") || "{}") || {};
-    } catch {}
+  _bindSettings(settings) {
+    const quality = document.getElementById("graphics-quality");
+    quality.value = this.graphics.mode;
+    this.ui.listen(quality, "change", (e) => this._setGraphics(e.target.value));
     this.audio.enabled = settings.sound !== false;
     this.rig.reducedMotion =
-      settings.reducedMotion ??
-      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      settings.reducedMotion ?? window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    this.fx.reducedMotion = this.rig.reducedMotion;
+    this.ui.app.dataset.reducedMotion = this.rig.reducedMotion;
     document.getElementById("reduced-motion").checked = this.rig.reducedMotion;
-    document
-      .getElementById("reduced-motion")
-      .addEventListener("change", (e) => {
-        this.rig.reducedMotion = e.target.checked;
-        this._saveSettings();
-      });
-    document
-      .getElementById("btn-sound")
-      .addEventListener("click", () => this._toggleSound());
+    this.ui.listen(document.getElementById("reduced-motion"), "change", (e) => {
+      this.fx.reducedMotion = this.rig.reducedMotion = e.target.checked;
+      this.ui.app.dataset.reducedMotion = this.rig.reducedMotion;
+      this._saveSettings();
+    });
+    this.ui.listen(document.getElementById("btn-sound"), "click", () => this._toggleSound());
     document.getElementById("pause-sound").checked = this.audio.enabled;
-    document
-      .getElementById("pause-sound")
-      .addEventListener("change", () => this._toggleSound());
+    this.ui.listen(document.getElementById("pause-sound"), "change", () => this._toggleSound());
     document.querySelectorAll("[data-action]").forEach((button) =>
-      button.addEventListener("pointerdown", (e) => {
+      this.ui.listen(button, "pointerdown", (e) => {
         e.preventDefault();
         this.input.action(button.dataset.action);
       }),
@@ -398,6 +330,7 @@ export class Game {
         "pepsiman-settings",
         JSON.stringify({
           sound: this.audio.enabled,
+          graphics: this.graphics.mode,
           reducedMotion: this.rig.reducedMotion,
         }),
       );
@@ -408,10 +341,7 @@ export class Game {
     document.getElementById("pause-sound").checked = this.audio.enabled;
     const b = document.getElementById("btn-sound");
     b.setAttribute("aria-pressed", String(!this.audio.enabled));
-    b.setAttribute(
-      "aria-label",
-      this.audio.enabled ? "Mute sound" : "Enable sound",
-    );
+    b.setAttribute("aria-label", this.audio.enabled ? "Mute sound" : "Enable sound");
   }
 
   _toggleSound() {
@@ -428,14 +358,15 @@ export class Game {
     this.player.reset();
     this.world.reset();
     this.obstacles.reset();
-    this.collectibles.reset();
+    this.collectibles.reset(false);
     this.fx.reset();
     this.state = "menu";
+    this._nextMenuFrame = 0;
     this.input.enabled = false;
     this.input.reset();
     this.ui.clearTutorialHint();
     this.ui.showStart();
-    this.player.group.rotation.y = Math.PI - 0.45;
+    this.player.group.rotation.y = Math.PI - 0.58;
     this.rig.menu(this._elapsed);
     this.ui.btnStart.focus({ preventScroll: true });
   }
@@ -456,14 +387,14 @@ export class Game {
     if (this.state !== "paused") return;
     this.audio.ensure().catch(() => {});
     this.state = "countdown";
+    this.clock.start();
     this._countdownT = 1.5;
     this._lastCount = 0;
     this.input.enabled = false;
     this.input.reset();
     this.ui.hidePause();
     this.ui.setState("countdown");
-    if (document.activeElement instanceof HTMLElement)
-      document.activeElement.blur();
+    if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
   }
 
   _applyMissionRewards(rewards) {
@@ -495,7 +426,6 @@ export class Game {
     this.ui.announce("PEPSI RUSH!\nInvincible · Magnet · 2× points");
     this.collectibles.setRushActive(true);
     this.fx.setRushActive(true);
-    this.world.setRushActive(true);
     this.player.setGhost(true);
     this.rig.punchFov(3);
   }
@@ -504,7 +434,6 @@ export class Game {
     this.audio.stopRushLoop();
     this.collectibles.setRushActive(false);
     this.fx.setRushActive(false);
-    this.world.setRushActive(false);
     this.player.setGhost(false);
   }
 
@@ -520,19 +449,12 @@ export class Game {
     if (!this.fizz.isRush) {
       const prev = this.combo;
       this._streakCans++;
-      this.combo = Math.min(
-        SCORE.comboMax,
-        1 + Math.floor(this._streakCans / SCORE.cansPerCombo),
-      );
+      this.combo = Math.min(SCORE.comboMax, 1 + Math.floor(this._streakCans / SCORE.cansPerCombo));
       if (this.combo > prev) {
         if (this.combo >= SCORE.shoutNice) {
           this.ui.shoutCombo(this.combo);
           this.audio.comboShout(
-            this.combo >= SCORE.shoutPerfect
-              ? 3
-              : this.combo >= SCORE.shoutWow
-                ? 2
-                : 1,
+            this.combo >= SCORE.shoutPerfect ? 3 : this.combo >= SCORE.shoutWow ? 2 : 1,
           );
         }
       }
@@ -552,10 +474,7 @@ export class Game {
     this._applyMissionRewards(this.missions.checkCombo(this.combo));
 
     this.audio.pickup(this.combo);
-    this.fx.canPop(
-      new THREE.Vector3(this.player.x, 0.12, this.player.z),
-      this.combo,
-    );
+    this.fx.canPop(new THREE.Vector3(this.player.x, 0.12, this.player.z), this.combo);
     this.ui.flashPickup(this.combo);
     this.ui.popCan();
     this.ui.pulseScore();
@@ -565,11 +484,11 @@ export class Game {
   _gameOver(finished = false, tip = null) {
     if (this.state !== "playing") return;
     this.state = "gameover";
+    this._endTime = this._elapsed;
     this.obstacles.clearAllTutorialHints();
     this.ui.clearTutorialHint();
     this.hitStopT = DEATH.hitStopDuration;
     const diedDuringRush = this.fizz.isRush;
-    this._rushEnding = diedDuringRush;
     this._endRush();
     this.fizz.endRush();
     if (!finished) this.player.kill();
@@ -585,28 +504,19 @@ export class Game {
 
     const floored = Math.floor(this.score);
     const distM = Math.floor(this.distance);
-    const allTimeBestCombo = Math.max(
-      this._persisted.bestCombo,
-      this.bestCombo,
-    );
+    const allTimeBestCombo = Math.max(this._persisted.bestCombo, this.bestCombo);
     const priorBest =
-      this.mode === "timed"
-        ? this._persisted.timedHighScore
-        : this._persisted.highScore;
+      this.mode === "timed" ? this._persisted.timedHighScore : this._persisted.highScore;
     const highScore = Math.max(priorBest, floored);
     const topScores = [...(this._persisted.topScores || []), floored]
       .sort((a, b) => b - a)
       .filter((v, i, arr) => arr.indexOf(v) === i)
       .slice(0, 3);
-    const soClose =
-      this._persisted.highScore > 0 &&
-      floored >= this._persisted.highScore * 0.9;
+    const soClose = this._persisted.highScore > 0 && floored >= this._persisted.highScore * 0.9;
     savePersisted({
       ...this._persisted,
-      highScore:
-        this.mode === "endless" ? highScore : this._persisted.highScore,
-      timedHighScore:
-        this.mode === "timed" ? highScore : this._persisted.timedHighScore,
+      highScore: this.mode === "endless" ? highScore : this._persisted.highScore,
+      timedHighScore: this.mode === "timed" ? highScore : this._persisted.timedHighScore,
       bestCombo: allTimeBestCombo,
       totalCans: this._persisted.totalCans + this.coins,
       topScores,
@@ -664,9 +574,21 @@ export class Game {
     );
   }
 
-  _loop() {
+  _loop(timestamp) {
     this._raf = requestAnimationFrame(this._loop);
+    if (this._contextLost || document.hidden || this.state === "paused") return;
+    // The slow menu animation needs fewer frames than a run. Let the
+    // settled results screen and reduced-motion title reuse their last frame.
+    if (this.state === "menu") {
+      if (timestamp < this._nextMenuFrame - 1) return;
+      const step = 1000 / (this.graphics.compact ? 30 : 60);
+      this._nextMenuFrame = this.rig.reducedMotion
+        ? Infinity
+        : Math.max(this._nextMenuFrame + step, timestamp + step * 0.5);
+    }
+    if (this.state === "gameover" && this._elapsed - this._endTime > 1.25) return;
     const dt = Math.min(0.05, this.clock.getDelta());
+    if (this.state === "playing" && this.graphics.sample(dt)) this._resize();
     this.update(dt);
     this.render();
   }
@@ -675,9 +597,10 @@ export class Game {
     this._elapsed += dt;
     if (this.state === "paused") return;
     if (this.state === "menu") {
-      this.player.group.rotation.y = Math.PI - 0.45;
-      this.player.update(dt, false);
-      this.world.update(0, 0, dt);
+      this.player.group.rotation.y = Math.PI - 0.58;
+      const motion = this.rig.reducedMotion ? 0 : dt;
+      this.player.update(motion, false);
+      this.world.update(0, motion);
       this.rig.menu(this._elapsed);
       return;
     }
@@ -708,29 +631,15 @@ export class Game {
     if (this.hitStopT > 0) {
       this.hitStopT -= dt;
       this.player.update(dt);
-      this.fx.update(
-        dt,
-        this.player.group.position,
-        stats.speedNorm,
-        playing || gameover,
-      );
-      this.rig.update(
-        dt,
-        this.player.group.position,
-        playing ? stats.speedNorm : 0,
-        this.player.lean,
-        this.player.jumping,
-        this.player.y,
-      );
+      this.fx.update(dt, this.player, stats.speedNorm, playing);
+      this.rig.update(dt, this.player.group.position, playing ? stats.speedNorm : 0, this.player.y);
       this.ui.update(this._stats(), dt);
       return;
     }
 
     if (playing) {
       this.invulnerableT = Math.max(0, this.invulnerableT - dt);
-      this.player.root.visible =
-        this.invulnerableT <= 0 ||
-        Math.floor(this.invulnerableT * 12) % 2 === 0;
+      this.player.setProtection(this.invulnerableT, this.rig.reducedMotion);
       this.audio.updateMusic(dt, this.fizz.isRush);
       this.fizz.update(dt);
       if (this.fizz.isRush) {
@@ -781,10 +690,7 @@ export class Game {
         }
       }
 
-      this.player.speed = Math.min(
-        PLAYER.runSpeedMax,
-        this.player.speed + PLAYER.accelPerSec * dt,
-      );
+      this.player.speed = Math.min(PLAYER.runSpeedMax, this.player.speed + PLAYER.accelPerSec * dt);
       if (this._runTime < PLAYER.earlySpeedCapSec) {
         this.player.speed = Math.min(this.player.speed, PLAYER.earlySpeedCap);
       }
@@ -797,21 +703,16 @@ export class Game {
 
       const box = this.player.getHitBox();
       box.previousZ = this._previousZ;
-      if (
-        this.obstacles.checkRamp(box, this.player.lane) &&
-        !this.player.jumping
-      ) {
+      if (this.obstacles.checkRamp(box, this.player.lane) && !this.player.jumping) {
         this.player.tryJump();
         this.audio.jump();
       }
 
       if (this.fizz.isRush) {
-        const smashHit = this.obstacles.collide(
-          box,
-          this.player.jumping,
-          this.player.sliding,
-          { allowGrace: false, trackClears: false },
-        );
+        const smashHit = this.obstacles.collide(box, this.player.jumping, this.player.sliding, {
+          allowGrace: false,
+          trackClears: false,
+        });
         if (smashHit) {
           const pos = smashHit.mesh.position.clone();
           pos.y += smashHit.hit?.y ?? 0.8;
@@ -831,10 +732,11 @@ export class Game {
       if (poseDismiss) this._dismissTutorialCueOnInput(poseDismiss);
       if (this.player.justLanded) {
         this.audio.land();
+        this.rig.landShake(0.041, 0.133);
         this.fx.landDust(this.player.group.position, stats.speedNorm);
       }
 
-      this.world.update(this.player.z, this.player.speed, dt);
+      this.world.update(this.player.z, dt);
       this.obstacles.update(dt, this.player.z, this.player.speed);
 
       this.collectibles.update(
@@ -849,11 +751,7 @@ export class Game {
       const hit =
         this.fizz.isRush || this.invulnerableT > 0
           ? null
-          : this.obstacles.collide(
-              box,
-              this.player.jumping,
-              this.player.sliding,
-            );
+          : this.obstacles.collide(box, this.player.jumping, this.player.sliding);
       if (hit) {
         this._resetCombo();
         this.fizz.onHit();
@@ -900,30 +798,14 @@ export class Game {
         this.comboTimer -= dt;
         if (this.comboTimer <= 0) this._resetCombo();
       }
-    } else if (this.state === "menu" || gameover) {
+    } else if (gameover) {
       this.player.update(dt);
-      this.world.update(this.player.z, this.player.speed, dt);
+      this.world.update(this.player.z, dt);
     }
 
-    const speedNorm = playing
-      ? stats.speedNorm
-      : this.state === "menu"
-        ? 0.12
-        : 0.08;
-    this.fx.update(
-      dt,
-      this.player.group.position,
-      speedNorm,
-      playing || this.state === "menu",
-    );
-    this.rig.update(
-      dt,
-      this.player.group.position,
-      playing ? stats.speedNorm : 0,
-      this.player.lean,
-      this.player.jumping,
-      this.player.y,
-    );
+    const speedNorm = playing ? stats.speedNorm : 0.08;
+    this.fx.update(dt, this.player, speedNorm, playing);
+    this.rig.update(dt, this.player.group.position, playing ? stats.speedNorm : 0, this.player.y);
 
     this.ui.update(this._stats(), dt);
   }
@@ -936,7 +818,30 @@ export class Game {
       console.warn("[Pepsiman] WebGL context is lost.");
       return;
     }
-    this.renderer.render(this.scene, this.camera);
+    this.spray.mesh.visible = this.state === "menu";
+    this.spray.time.value = this.rig.reducedMotion ? 0 : this._elapsed;
+    this.renderer.info.reset();
+    if (this.world.reflection)
+      this.world.reflection.active.value =
+        this.state !== "menu" && !!this.world.daylight.sun.shadow.map;
+    if (this.world.reflection?.active.value) {
+      this.world.reflection.render(this.renderer, this.scene, this.camera);
+    }
+    const blur =
+      this.rig.reducedMotion || this.state !== "playing"
+        ? 0
+        : 0.18 +
+          (0.56 * (this.player.speed - PLAYER.runSpeedBase)) /
+            (PLAYER.runSpeedMax - PLAYER.runSpeedBase) +
+          (this.fizz.isRush ? 0.85 : 0);
+    this.lens.render(
+      this.renderer,
+      this.scene,
+      this.camera,
+      this.state === "menu",
+      blur,
+      this.fizz.isRush,
+    );
   }
 
   dispose() {
@@ -948,7 +853,11 @@ export class Game {
     clearTimeout(this._resultTimer);
     this.audio.stopRushLoop();
     this.audio.ctx?.close().catch(() => {});
-    this._environmentTarget?.dispose();
+    this.obstacles.clearAllTutorialHints();
+    this.ui.dispose();
+    this.lens.dispose();
+    this.world.dispose();
+    disposeArt(this.scene, obstacleTemplates());
     this.input.detach();
     this.renderer.dispose();
   }

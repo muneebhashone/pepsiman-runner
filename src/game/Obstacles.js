@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import { canvasTexture } from "./Art.js";
 import { buildObstacle } from "./ObstacleArt.js";
 import { ChallengeDirector, patternGap } from "./Difficulty.js";
 import { COLORS, LANES, SPAWN, WORLD, PLAYER } from "./constants.js";
@@ -6,6 +7,7 @@ import { COLORS, LANES, SPAWN, WORLD, PLAYER } from "./constants.js";
 const WARMUP_TYPES = ["rail", "sign"];
 const BLOCK_TYPES = ["truck", "pepsiWide", "mover"];
 const POOL_SIZE = 48;
+const white = new THREE.Color(0xffffff);
 
 function actionMode(type) {
   if (type === "rail") return "slide";
@@ -15,23 +17,62 @@ function actionMode(type) {
 }
 
 function speedNorm(speed) {
-  return Math.min(
-    1,
-    (speed - PLAYER.runSpeedBase) / (PLAYER.runSpeedMax - PLAYER.runSpeedBase),
-  );
+  return Math.min(1, (speed - PLAYER.runSpeedBase) / (PLAYER.runSpeedMax - PLAYER.runSpeedBase));
 }
 
 const TUTORIAL_LANE = 1;
 
-const SLIDE_TYPES = ["rail"];
-
-/** Red telegraph only for hazards that kill on contact; slide rails use magenta accent */
+// Pair each colour with a shape. Up and down chevrons cue a jump or slide.
+// A cross identifies a closed lane without relying on colour alone.
 function telegraphColorsFor(type) {
-  const core = type === "rail" ? 0xffbd46 : COLORS.pepsiBlue;
-  const glow = SLIDE_TYPES.includes(type)
-    ? COLORS.telegraphSlideGlow
-    : COLORS.telegraphGlow;
-  return { core, glow };
+  if (type === "rail") return { core: 0xffa20d, glow: 0xff7600 };
+  if (BLOCK_TYPES.includes(type)) return { core: 0xff2033, glow: 0xe81c38 };
+  return { core: 0x008bee, glow: 0x1cdeff };
+}
+
+function laneMarker(glow) {
+  return canvasTexture(128, 256, (ctx, w, h) => {
+    const grad = ctx.createLinearGradient(0, 0, w, 0);
+    const stops = glow
+      ? [
+          [0, 0],
+          [0.1, 0.6],
+          [0.28, 0.12],
+          [0.5, 0.08],
+        ]
+      : [
+          [0, 0],
+          [0.027, 1],
+          [0.059, 1],
+          [0.063, 0.45],
+          [0.34, 0.18],
+          [0.5, 0.14],
+        ];
+    for (const [x, a] of stops) {
+      for (const stop of [x, 1 - x]) grad.addColorStop(stop, `rgba(255,255,255,${a})`);
+    }
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, w, h);
+    const fade = ctx.createLinearGradient(0, 0, 0, h);
+    fade.addColorStop(0, "#fff0");
+    fade.addColorStop(0.25, "#ffff");
+    fade.addColorStop(0.94, "#ffff");
+    fade.addColorStop(1, "#fff0");
+    ctx.globalCompositeOperation = "destination-in";
+    ctx.fillStyle = fade;
+    ctx.fillRect(0, 0, w, h);
+  });
+}
+
+function contactMap() {
+  return canvasTexture(64, 64, (ctx, w, h) => {
+    const gradient = ctx.createRadialGradient(32, 32, 0, 32, 32, 32);
+    gradient.addColorStop(0, "#050c15ff");
+    gradient.addColorStop(0.42, "#050c15bc");
+    gradient.addColorStop(1, "#050c1500");
+    ctx.fillStyle = gradient;
+    ctx.fillRect(0, 0, w, h);
+  });
 }
 
 function makeTelegraphMat(color, opacity = 0) {
@@ -41,7 +82,6 @@ function makeTelegraphMat(color, opacity = 0) {
     opacity,
     depthWrite: false,
     toneMapped: false,
-    side: THREE.DoubleSide,
   });
   return mat;
 }
@@ -54,18 +94,12 @@ function makeTelegraphGlowMat(color, opacity = 0) {
     depthWrite: false,
     blending: THREE.AdditiveBlending,
     toneMapped: false,
-    side: THREE.DoubleSide,
   });
   return mat;
 }
 
 function layFlatOnRoad(mesh) {
   mesh.rotation.set(-Math.PI / 2, 0, 0);
-}
-
-function setTelMaterial(mesh, color, glow = false) {
-  if (mesh.material?.dispose) mesh.material.dispose();
-  mesh.material = glow ? makeTelegraphGlowMat(color) : makeTelegraphMat(color);
 }
 
 function chevronGeometry() {
@@ -77,6 +111,28 @@ function chevronGeometry() {
   shape.lineTo(0, 0.24);
   shape.lineTo(-0.2, 0);
   shape.lineTo(-0.38, 0);
+  return new THREE.ShapeGeometry(shape);
+}
+
+function crossGeometry() {
+  const shape = new THREE.Shape();
+  shape.moveTo(-0.31, 0.12);
+  for (const [x, y] of [
+    [-0.19, 0],
+    [0, 0.16],
+    [0.19, 0],
+    [0.31, 0.12],
+    [0.11, 0.26],
+    [0.31, 0.4],
+    [0.19, 0.52],
+    [0, 0.36],
+    [-0.19, 0.52],
+    [-0.31, 0.4],
+    [-0.11, 0.26],
+  ]) {
+    shape.lineTo(x, y);
+  }
+  shape.closePath();
   return new THREE.ShapeGeometry(shape);
 }
 
@@ -120,21 +176,21 @@ export class Obstacles {
     this._onTutorialGrace = null;
     this._cueGate = null;
 
+    this._line = laneMarker(false);
+    this._glow = laneMarker(true);
     this._geo = {
-      tel: new THREE.PlaneGeometry(
-        SPAWN.telegraphStripWidth,
-        SPAWN.telegraphStripLength,
-      ),
+      tel: new THREE.PlaneGeometry(SPAWN.telegraphStripWidth, SPAWN.telegraphStripLength),
       telOuter: new THREE.PlaneGeometry(
         SPAWN.telegraphStripWidth * 1.18,
         SPAWN.telegraphStripLength * 1.12,
       ),
-      shadow: new THREE.PlaneGeometry(1.3, 1.8),
+      shadow: new THREE.PlaneGeometry(1, 1),
       chevron: chevronGeometry(),
+      closed: crossGeometry(),
     };
     this._mats = {
       shadow: new THREE.MeshBasicMaterial({
-        color: 0x000000,
+        map: contactMap(),
         transparent: true,
         opacity: 0,
         depthWrite: false,
@@ -147,10 +203,7 @@ export class Obstacles {
       this.scene.add(mesh);
       this.pool.push(mesh);
 
-      const tel = new THREE.Mesh(
-        this._geo.tel,
-        makeTelegraphMat(COLORS.pepsiRed),
-      );
+      const tel = new THREE.Mesh(this._geo.tel, makeTelegraphMat(COLORS.pepsiRed));
       layFlatOnRoad(tel);
       tel.visible = false;
       tel.frustumCulled = false;
@@ -171,6 +224,7 @@ export class Obstacles {
 
       const sh = new THREE.Mesh(this._geo.shadow, this._mats.shadow.clone());
       layFlatOnRoad(sh);
+      sh.layers.set(1);
       sh.visible = false;
       sh.frustumCulled = false;
       this.scene.add(sh);
@@ -179,10 +233,7 @@ export class Obstacles {
 
     const chevCount = POOL_SIZE * SPAWN.telegraphChevronCount;
     for (let i = 0; i < chevCount; i++) {
-      const chev = new THREE.Mesh(
-        this._geo.chevron,
-        makeTelegraphMat(COLORS.pepsiRed),
-      );
+      const chev = new THREE.Mesh(this._geo.chevron, makeTelegraphMat(COLORS.pepsiRed));
       layFlatOnRoad(chev);
       chev.visible = false;
       chev.frustumCulled = false;
@@ -437,13 +488,14 @@ export class Obstacles {
   _ensureTelMesh(pool, geo, color, renderOrder, glow = false) {
     let mesh = pool.pop();
     if (!mesh) {
-      mesh = new THREE.Mesh(geo, makeTelegraphMat(color));
+      mesh = new THREE.Mesh(geo, glow ? makeTelegraphGlowMat(color) : makeTelegraphMat(color));
       layFlatOnRoad(mesh);
       mesh.frustumCulled = false;
       mesh.renderOrder = renderOrder;
       this.scene.add(mesh);
     }
-    setTelMaterial(mesh, color, glow);
+    mesh.material.map = glow ? this._glow : this._line;
+    mesh.layers.set(1);
     layFlatOnRoad(mesh);
     return mesh;
   }
@@ -457,7 +509,7 @@ export class Obstacles {
       chev.renderOrder = 49;
       this.scene.add(chev);
     }
-    setTelMaterial(chev, coreColor, false);
+    chev.layers.set(1);
     layFlatOnRoad(chev);
     return chev;
   }
@@ -468,13 +520,7 @@ export class Obstacles {
     const laneX = LANES[it.lane];
 
     if (!it.tel) {
-      it.tel = this._ensureTelMesh(
-        this.telPool,
-        this._geo.tel,
-        colors.core,
-        48,
-        false,
-      );
+      it.tel = this._ensureTelMesh(this.telPool, this._geo.tel, colors.core, 48, false);
       it.tel.visible = false;
       this._applyTelColors(it.tel, colors);
     }
@@ -508,13 +554,7 @@ export class Obstacles {
     const destX = LANES[endLane];
 
     if (!it.destTel) {
-      it.destTel = this._ensureTelMesh(
-        this.telPool,
-        this._geo.tel,
-        colors.core,
-        48,
-        false,
-      );
+      it.destTel = this._ensureTelMesh(this.telPool, this._geo.tel, colors.core, 48, false);
       it.destTel.visible = false;
       this._applyTelColors(it.destTel, colors);
     }
@@ -565,34 +605,33 @@ export class Obstacles {
     tel.visible = showStrip && alpha > 0.02;
     tel.material.opacity = alpha;
     tel.material.color.setHex(colors.core);
-    tel.position.set(laneX, 0.08, stripCenterZ);
+    tel.position.set(laneX, 0.024, stripCenterZ);
     tel.scale.set(1, 1, 1);
 
     layFlatOnRoad(telOuter);
     telOuter.visible = showStrip && alpha > 0.02;
-    telOuter.material.opacity = showStrip
-      ? Math.min(1, alpha * 0.32 * pulse)
-      : 0;
+    telOuter.material.opacity = showStrip ? Math.min(1, alpha * 0.32 * pulse) : 0;
     telOuter.material.color.setHex(colors.glow);
-    telOuter.position.set(laneX, 0.07, stripCenterZ);
+    telOuter.position.set(laneX, 0.018, stripCenterZ);
     telOuter.scale.set(1.02, 1.02, 1);
 
     for (let ci = 0; ci < chevrons.length; ci++) {
       const chev = chevrons[ci];
+      chev.geometry = BLOCK_TYPES.includes(it.type) ? this._geo.closed : this._geo.chevron;
       layFlatOnRoad(chev);
       const t = (ci + 0.5) / chevrons.length;
       const chevZ = stripStartZ + stripLen * t;
       const chevDist = it.z - chevZ;
       const chevRamp = chevDist <= rampDist ? 1 - chevDist / rampDist : 0;
       const chevPulse = 0.75 + Math.sin(this._pulseT * 13 + ci * 0.85) * 0.25;
-      const chevVisible =
-        showStrip && chevZ >= stripStartZ && chevZ <= stripEndZ;
+      const chevVisible = showStrip && chevZ >= stripStartZ && chevZ <= stripEndZ;
       chev.visible = chevVisible && alpha > 0.02;
       chev.material.opacity = chevVisible
         ? Math.min(1, (minAlpha + (1 - minAlpha) * chevRamp ** 0.5) * chevPulse)
         : 0;
-      chev.material.color.setHex(colors.core);
-      chev.position.set(laneX, 0.09, chevZ);
+      chev.material.color.setHex(colors.core).lerp(white, 0.31).multiplyScalar(2.2);
+      chev.position.set(laneX, 0.034, chevZ);
+      if (it.type !== "rail") chev.rotation.z = Math.PI;
       const s = 0.85 + Math.max(0, chevRamp) * 0.45;
       chev.scale.set(s, s, 1);
     }
@@ -645,18 +684,12 @@ export class Obstacles {
         mesh.clear();
         const built = this._buildMesh(type);
         [...built.children].forEach((c) => mesh.add(c));
-        mesh.userData.hit = built.userData.hit;
+        mesh.userData = built.userData;
       }
 
       const colors = telegraphColorsFor(type);
 
-      const tel = this._ensureTelMesh(
-        this.telPool,
-        this._geo.tel,
-        colors.core,
-        48,
-        false,
-      );
+      const tel = this._ensureTelMesh(this.telPool, this._geo.tel, colors.core, 48, false);
       tel.visible = false;
       layFlatOnRoad(tel);
       tel.position.set(LANES[lane], 0.08, z);
@@ -678,20 +711,14 @@ export class Obstacles {
 
       const shadow = this.shadowPool.pop();
       if (shadow) {
-        shadow.visible = false;
-        shadow.material.opacity = 0;
-        shadow.rotation.set(-Math.PI / 2, 0, 0);
-        shadow.scale.set(1, 1, 1);
-        shadow.position.set(LANES[lane], 0.06, z);
-        const scale =
-          type === "sign"
-            ? 1.05
-            : type === "rail"
-              ? 0.55
-              : type === "truck"
-                ? 1.25
-                : 0.9;
-        shadow.scale.set(scale, scale * (type === "sign" ? 0.85 : 1), 1);
+        // A soft, stationary contact patch grounds the wheels, including when
+        // the vehicle is inside the shadow of a building.
+        const { w, d, mode } = mesh.userData.hit;
+        shadow.visible = true;
+        shadow.layers.set(1);
+        shadow.material.opacity = mode === "slide" ? 0.22 : 0.76;
+        shadow.position.set(LANES[lane], 0.013, z);
+        shadow.scale.set(w * 1.67, d * 1.12 + 0.95, 1);
       }
 
       const chevrons = [];
@@ -803,8 +830,10 @@ export class Obstacles {
 
   _gapForSpeed(speed, playerZ) {
     if (this._inWarmup(playerZ)) {
-      return SPAWN.obstacleWarmupGapMin +
-        this._rng() * (SPAWN.obstacleWarmupGapMax - SPAWN.obstacleWarmupGapMin);
+      return (
+        SPAWN.obstacleWarmupGapMin +
+        this._rng() * (SPAWN.obstacleWarmupGapMax - SPAWN.obstacleWarmupGapMin)
+      );
     }
     return patternGap(speed, this._rng);
   }
@@ -854,15 +883,14 @@ export class Obstacles {
     this._wasInWarmup = inWarmup;
 
     // Pre-seed the teaching runway, then maintain a readable preview distance.
-    this.nextZ = Math.max(this.nextZ, playerZ < runwayZ - 5
-      ? runwayZ : Math.max(runwayZ, playerZ + minAhead));
+    this.nextZ = Math.max(
+      this.nextZ,
+      playerZ < runwayZ - 5 ? runwayZ : Math.max(runwayZ, playerZ + minAhead),
+    );
 
     // Fill only the contact-time horizon (~80–140m), not the full world pool (~360m).
     while (this.nextZ < playerZ + horizonDist) {
-      if (
-        this._countActiveBlockers(playerZ) >=
-        SPAWN.maxConcurrentBlockers
-      ) {
+      if (this._countActiveBlockers(playerZ) >= SPAWN.maxConcurrentBlockers) {
         break;
       }
       if (this.nextZ < runwayZ) {
@@ -879,10 +907,7 @@ export class Obstacles {
     }
 
     // Safety: if somehow empty past runway, force visible blockers ahead
-    if (
-      playerZ > runwayZ + 10 &&
-      this.items.filter((i) => i.alive).length === 0
-    ) {
+    if (playerZ > runwayZ + 10 && this.items.filter((i) => i.alive).length === 0) {
       try {
         this._acquire("barrier", 1, playerZ + 25);
         this._acquire("rail", 0, playerZ + 40);
@@ -971,7 +996,6 @@ export class Obstacles {
         alpha = Math.min(1, alpha * blink);
       }
 
-      const stripEndZ = it.z - gap;
       this._layoutTelegraphStrip(
         it,
         laneX,
@@ -989,17 +1013,7 @@ export class Obstacles {
         gap,
       );
 
-      if (it.shadow) {
-        layFlatOnRoad(it.shadow);
-        const shadowUrg = showStrip
-          ? 1 - Math.min(dist, rampDist) / rampDist
-          : 0;
-        it.shadow.visible = showStrip && alpha > 0.02;
-        it.shadow.material.opacity = showStrip
-          ? 0.08 + 0.16 * Math.max(0, shadowUrg)
-          : 0;
-        it.shadow.position.set(laneX, 0.06, stripEndZ - stripLen * 0.12);
-      }
+      if (it.shadow) it.shadow.position.set(laneX, 0.013, it.z);
 
       if (it.type === "mover") {
         const start = it.moverStartLane ?? it.lane;
@@ -1086,11 +1100,7 @@ export class Obstacles {
       const hh = it.hit.h * shrink;
       const hd = it.hit.d * shrink;
       const dx = Math.abs(playerBox.x - hx);
-      const sweptZ = THREE.MathUtils.clamp(
-        hz,
-        playerBox.previousZ ?? playerBox.z,
-        playerBox.z,
-      );
+      const sweptZ = THREE.MathUtils.clamp(hz, playerBox.previousZ ?? playerBox.z, playerBox.z);
       const dz = Math.abs(sweptZ - hz);
       if (dx >= (pw + hw) * 0.5 || dz >= (pd + hd) * 0.5) continue;
 
@@ -1115,10 +1125,11 @@ export class Obstacles {
         const clearY = this._jumpClearY(it);
         const feetY = playerBox.y - playerBox.h * 0.5;
         if (jumping && feetY >= clearY) {
-          if (trackClears) it.pendingClear = {
-            action: "jumps",
-            closeCall: it.pendingClear?.closeCall || feetY < clearY + 0.4,
-          };
+          if (trackClears)
+            it.pendingClear = {
+              action: "jumps",
+              closeCall: it.pendingClear?.closeCall || feetY < clearY + 0.4,
+            };
           continue;
         }
         if (allowGrace && it.isFirstTutorialSign === true && !this._graceJumpUsed) {

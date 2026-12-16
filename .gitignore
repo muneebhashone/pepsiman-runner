@@ -4,3 +4,5 @@ dist/
 .env
 .vite/
 node_modules/
+/exports/Pepsiman-Runner.html
+/exports/Pepsiman-Runner-preview.mp4

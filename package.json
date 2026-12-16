@@ -6,8 +6,9 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
+    "build:offline": "node scripts/build-offline.mjs",
     "preview": "vite preview",
-    "test": "node scripts/syntax-check.mjs && node scripts/test-game-systems.mjs && node scripts/sim-spawn-contact.mjs && node scripts/test-cue-queue.mjs"
+    "test": "node scripts/syntax-check.mjs && node scripts/test-game-systems.mjs && node scripts/sim-spawn-contact.mjs && node scripts/test-cue-queue.mjs && node scripts/test-graphics.mjs"
   },
   "dependencies": {
     "three": "^0.170.0"
